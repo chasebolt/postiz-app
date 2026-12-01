@@ -345,13 +345,18 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   ) {
     const client = await this.getClient(integration.token);
 
-    if (
-      (await client.v2.tweetLikedBy(id)).meta.result_count >=
-      +fields.likesAmount
-    ) {
-      await timer(2000);
-      await client.v2.retweet(integration.internalId, id);
-      return true;
+    try {
+      if (
+        (await client.v2.tweetLikedBy(id)).meta.result_count >=
+        +fields.likesAmount
+      ) {
+        await timer(2000);
+        await client.v2.retweet(integration.internalId, id);
+        return true;
+      }
+    } catch (err) {
+      this.throwIfTokenRejected(err);
+      throw err;
     }
 
     return false;
@@ -374,7 +379,10 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     const {
       data: { id },
-    } = await client.v2.me();
+    } = await client.v2.me().catch((err) => {
+      this.throwIfTokenRejected(err);
+      throw err;
+    });
 
     try {
       await client.v2.retweet(id, postId);
@@ -415,18 +423,23 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   ) {
     const client = await this.getClient(integration.token);
 
-    if (
-      (await client.v2.tweetLikedBy(id)).meta.result_count >=
-      +fields.likesAmount
-    ) {
-      await timer(2000);
+    try {
+      if (
+        (await client.v2.tweetLikedBy(id)).meta.result_count >=
+        +fields.likesAmount
+      ) {
+        await timer(2000);
 
-      const plugText = stripHtmlValidation('normal', fields.post, true);
-      await client.v2.tweet({
-        text: this.stripLinks() ? removeLinks(plugText) : plugText,
-        reply: { in_reply_to_tweet_id: id },
-      });
-      return true;
+        const plugText = stripHtmlValidation('normal', fields.post, true);
+        await client.v2.tweet({
+          text: this.stripLinks() ? removeLinks(plugText) : plugText,
+          reply: { in_reply_to_tweet_id: id },
+        });
+        return true;
+      }
+    } catch (err) {
+      this.throwIfTokenRejected(err);
+      throw err;
     }
 
     return false;
@@ -663,6 +676,20 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
     return this.signOAuth1(method, url, accessTokenSplit, accessSecretSplit);
+  }
+
+  // twitter-api-v2 throws ApiResponseError, which never passes through
+  // this.fetch/handleErrors: a rejected token must still reach the caller as
+  // RefreshToken, so it is refreshed (OAuth 2.0 tokens expire after two
+  // hours) and the call repeated instead of failing as a transient error.
+  private throwIfTokenRejected(err: any) {
+    const body = JSON.stringify(err?.data || {});
+    if (
+      err?.code === 401 ||
+      this.handleErrors(body)?.type === 'refresh-token'
+    ) {
+      throw new RefreshToken(this.identifier, body, Buffer.from('{}'));
+    }
   }
 
   private signOAuth1(
@@ -1077,16 +1104,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       try {
         processing = await this.mediaProcessingStatus(client, mediaId);
       } catch (err: any) {
-        // twitter-api-v2 throws ApiResponseError, which never passes through
-        // this.fetch/handleErrors: classify it here so revoked tokens and
+        // Classify the twitter-api-v2 error here so revoked tokens and
         // suspended accounts fail properly instead of burning the whole check
         // budget as "transient".
+        this.throwIfTokenRejected(err);
+
         const body = JSON.stringify(err?.data || {});
         const handleError = this.handleErrors(body);
-
-        if (err?.code === 401 || handleError?.type === 'refresh-token') {
-          throw new RefreshToken(this.identifier, body, Buffer.from('{}'));
-        }
 
         if (handleError?.type === 'bad-body') {
           throw new BadBody(
@@ -1869,6 +1893,8 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         },
       ];
     } catch (err) {
+      // an expired token is refreshed by the caller and the lookup repeated
+      this.throwIfTokenRejected(err);
       console.log(err);
     }
     return [];
