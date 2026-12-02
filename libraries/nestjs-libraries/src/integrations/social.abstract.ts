@@ -382,7 +382,8 @@ export abstract class SocialAbstract {
   }
 
   // Resolves the total byte size of the media without loading it into memory:
-  // a HEAD request for remote URLs, statSync for local files.
+  // a HEAD request for remote URLs (a one-byte range read when HEAD has no
+  // length), statSync for local files.
   protected async mediaSize(path: string, identifier = ''): Promise<number> {
     if (path.indexOf('http') === 0) {
       // the media path is user-influenced, keep the SSRF-safe dispatcher that
@@ -406,7 +407,7 @@ export abstract class SocialAbstract {
       // Content-Length from every route handler response, so the frontend
       // /uploads route answers HEAD without one when no nginx serves the
       // upload directory. The total size is in the Content-Range of a
-      // one-byte range read, which the providers' chunked reads need anyway.
+      // one-byte range read.
       const total = await this.mediaSizeFromRange(path);
       if (total) {
         return total;
@@ -424,8 +425,11 @@ export abstract class SocialAbstract {
   }
 
   // The total size from `Content-Range: bytes 0-0/<total>`, or undefined when
-  // the server doesn't honor the range or the read fails.
-  private async mediaSizeFromRange(path: string) {
+  // the server doesn't honor the range or the read stalls. Other errors are
+  // thrown like the other media reads, so a transient one is retried.
+  protected async mediaSizeFromRange(
+    path: string
+  ): Promise<number | undefined> {
     try {
       const response = await fetch(path, {
         headers: { Range: 'bytes=0-0', 'accept-encoding': 'identity' },
@@ -438,11 +442,15 @@ export abstract class SocialAbstract {
         return undefined;
       }
 
-      const total = Number(
-        (response.headers.get('content-range') || '').split('/')[1]
+      const total = /\/(\d+)$/.exec(
+        response.headers.get('content-range') || ''
       );
-      return Number.isFinite(total) && total > 0 ? total : undefined;
+      return total && Number(total[1]) > 0 ? Number(total[1]) : undefined;
     } catch (err) {
+      if (!isReadTimeout(err)) {
+        throw err;
+      }
+
       return undefined;
     }
   }

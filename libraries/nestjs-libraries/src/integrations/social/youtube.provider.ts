@@ -476,7 +476,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   private static readonly YOUTUBE_PROCESSING_WAIT_MS = 10 * 60 * 1000;
 
   // Resolves the total byte size of the media without loading it into memory:
-  // a HEAD request for remote URLs, statSync for local files.
+  // a HEAD request for remote URLs (a one-byte range read when HEAD has no
+  // length), statSync for local files.
   private async youtubeMediaSize(path: string): Promise<number> {
     if (path.indexOf('http') === 0) {
       // the media path is user-influenced, keep the SSRF-safe dispatcher that
@@ -491,6 +492,12 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       } as any);
       const length = head.headers.get('content-length');
       if (!length) {
+        // e.g. the /uploads route without nginx, see mediaSize
+        const total = await this.mediaSizeFromRange(path);
+        if (total) {
+          return total;
+        }
+
         throw new BadBody(
           this.identifier,
           '{}',
