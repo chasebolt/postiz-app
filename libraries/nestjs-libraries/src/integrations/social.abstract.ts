@@ -398,18 +398,53 @@ export abstract class SocialAbstract {
       const length = Number(head.headers.get('content-length'));
       // A failed HEAD can still carry a content-length (of the error body),
       // and a zero/NaN size would poison chunk-count math downstream.
-      if (!head.ok || !Number.isFinite(length) || length <= 0) {
-        throw new BadBody(
-          identifier,
-          '{}',
-          Buffer.from('{}'),
-          'Could not determine the media size for upload'
-        );
+      if (head.ok && Number.isFinite(length) && length > 0) {
+        return length;
       }
-      return length;
+
+      // Some servers stream the file without a length: Next.js drops
+      // Content-Length from every route handler response, so the frontend
+      // /uploads route answers HEAD without one when no nginx serves the
+      // upload directory. The total size is in the Content-Range of a
+      // one-byte range read, which the providers' chunked reads need anyway.
+      const total = await this.mediaSizeFromRange(path);
+      if (total) {
+        return total;
+      }
+
+      throw new BadBody(
+        identifier,
+        '{}',
+        Buffer.from('{}'),
+        'Could not determine the media size for upload'
+      );
     }
 
     return statSync(this.localMediaPath(path, identifier)).size;
+  }
+
+  // The total size from `Content-Range: bytes 0-0/<total>`, or undefined when
+  // the server doesn't honor the range or the read fails.
+  private async mediaSizeFromRange(path: string) {
+    try {
+      const response = await fetch(path, {
+        headers: { Range: 'bytes=0-0', 'accept-encoding': 'identity' },
+        dispatcher: getSsrfSafeDispatcher(),
+        signal: AbortSignal.timeout(MEDIA_READ_TIMEOUT),
+      } as any);
+      // a 200 is the whole file: don't download it to learn its size
+      await response.body?.cancel().catch(() => {});
+      if (response.status !== 206) {
+        return undefined;
+      }
+
+      const total = Number(
+        (response.headers.get('content-range') || '').split('/')[1]
+      );
+      return Number.isFinite(total) && total > 0 ? total : undefined;
+    } catch (err) {
+      return undefined;
+    }
   }
 
   // Media that isn't a remote url is read from the worker's disk. The stored
