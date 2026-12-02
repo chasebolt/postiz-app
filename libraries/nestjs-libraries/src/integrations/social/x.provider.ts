@@ -228,6 +228,15 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       };
     }
 
+    // Pay-per-use X apps answer 402 once their prepaid credits run out
+    if (body.includes('credits-depleted')) {
+      return {
+        type: 'bad-body',
+        value:
+          'The X API credits of this app are depleted, the X developer account needs more credits before posting again',
+      };
+    }
+
     if (body.includes('user-suspended')) {
       return {
         type: 'bad-body',
