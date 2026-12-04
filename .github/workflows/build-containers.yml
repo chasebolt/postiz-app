@@ -7,6 +7,12 @@ on:
     tags:
       - '*'
 
+# the fork's workflow token is read-only unless asked: pushing to ghcr needs
+# packages: write
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   build-containers-common:
     runs-on: ubuntu-latest
